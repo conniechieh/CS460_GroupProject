@@ -1,4 +1,4 @@
-mne==1.6.0
+mne>=1.6
 numpy
 pandas
 scipy
@@ -7,3 +7,4 @@ torch
 matplotlib
 jupyterlab
 pyyaml
+PyQt6
