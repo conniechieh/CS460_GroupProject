@@ -1,0 +1,48 @@
+# Shared settings for the whole pipeline. Change values here, not in the code.
+# Paths are relative to the repository root.
+
+data:
+  raw_dir: data/raw            # BIDS files: *_ieeg.vhdr/.eeg/.vmrk + *_channels.tsv + *_events.tsv
+  results_dir: results
+  figures_dir: figures
+  runs: all                    # "all" = every *_ieeg.vhdr in raw_dir, or a list of base names
+
+events:
+  onset_marker: onset          # trial_type in events.tsv that marks seizure start ("onset" or "1st change")
+  offset_marker: offset
+
+preprocess:
+  line_freq: 60                # US mains; notch at this and its harmonics up to h_freq
+  l_freq: 0.5                  # band-pass low edge (Hz)
+  h_freq: 200                  # band-pass high edge (Hz)
+  reference: average           # common average reference
+  auto_reject: true            # also drop flat / extremely noisy channels
+
+segmentation:
+  win_sec: 2.0                 # window length
+  step_sec: 1.0                # hop between windows
+  pre_sec: 10                  # pre-seizure zone before onset
+  post_sec: 10                 # post-seizure zone after offset
+  baseline_sec: 60             # normalise features against the first N s of each recording
+                               # (no labels used; must end before the pre-seizure zone)
+
+features:
+  summary: [median, p90]       # how per-channel values are summarised across channels
+  bands:                       # Hz
+    delta: [1, 4]
+    theta: [4, 8]
+    alpha: [8, 13]
+    beta: [13, 30]
+    gamma: [30, 80]
+    high_gamma: [80, 200]
+
+model:
+  name: logistic               # logistic | random_forest
+  logistic_C: 0.1              # smaller = stronger regularisation
+  threshold: 0.5               # probability above which a window counts as positive
+  consecutive: 3               # windows in a row above threshold to raise an alarm
+
+evaluation:
+  # 2+ seizures: leave-one-seizure-out. 1 seizure: alternating blocks (demo only).
+  block_sec: 10
+  gap_windows: 2               # windows dropped either side of a test block to avoid overlap leakage
