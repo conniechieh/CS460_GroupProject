@@ -18,17 +18,28 @@ RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw"
 DEFAULT_BASE = "sub-pt01_ses-presurgery_task-ictal_acq-ecog_run-01"
 
 
-def load_recording(base=DEFAULT_BASE, raw_dir=RAW_DIR):
+def load_recording(base=DEFAULT_BASE, raw_dir=RAW_DIR, keep_all_markers=False):
     """Return (raw, channels, events) for one recording.
 
     raw      : mne.io.Raw with data loaded
     channels : DataFrame from <base>_channels.tsv
     events   : DataFrame from <base>_events.tsv
+
+    By default the numbered "Stimulus/S ..." markers from the .vmrk file are
+    replaced by just two annotations, "seizure_onset" and "seizure_offset".
+    Pass keep_all_markers=True to keep the original markers.
     """
     raw_dir = Path(raw_dir)
     raw = mne.io.read_raw_brainvision(raw_dir / f"{base}_ieeg.vhdr", preload=True, verbose="error")
     channels = pd.read_csv(raw_dir / f"{base}_channels.tsv", sep="\t")
     events = pd.read_csv(raw_dir / f"{base}_events.tsv", sep="\t")
+
+    if not keep_all_markers:
+        onset, offset = seizure_times(events)
+        raw.set_annotations(mne.Annotations(
+            onset=[onset, offset], duration=[0.0, 0.0],
+            description=["seizure_onset", "seizure_offset"],
+            orig_time=raw.annotations.orig_time))
     return raw, channels, events
 
 
