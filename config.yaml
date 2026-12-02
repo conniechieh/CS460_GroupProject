@@ -8,8 +8,9 @@ data:
   runs: all                    # "all" = every *_ieeg.vhdr in raw_dir, or a list of base names
 
 events:
-  onset_marker: onset          # trial_type in events.tsv that marks seizure start ("onset" or "1st change")
-  offset_marker: offset
+  # trial_type names in events.tsv. A list = synonyms; earliest onset / latest offset match is used.
+  onset_marker: [onset]                  # e.g. add "1st change" to start at the first EEG change
+  offset_marker: [offset, seizure off]   # pt3 has "seizure off" (208.8 s) instead of "offset"
 
 preprocess:
   line_freq: 60                # US mains; notch at this and its harmonics up to h_freq
@@ -27,7 +28,7 @@ segmentation:
                                # (no labels used; must end before the pre-seizure zone)
 
 features:
-  summary: [median, p90]       # how per-channel values are summarised across channels
+  summary: [median, p90, max]       # how per-channel values are summarised across channels
   bands:                       # Hz
     delta: [1, 4]
     theta: [4, 8]

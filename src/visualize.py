@@ -67,7 +67,7 @@ def plot_predictions(runs, curves, cfg, scheme):
     axes[-1, 0].set_xlabel("Time (s)")
     fig.suptitle(f"Held-out predictions ({scheme})", x=0.01, ha="left", fontsize=12,
                  fontweight="bold", color=INK)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.35 / fig.get_figheight()))
     out = cfg["data"]["figures_dir"]
     out.mkdir(parents=True, exist_ok=True)
     path = out / "predictions.png"
@@ -248,92 +248,242 @@ def pretty_feature(name):
     return f"{base.replace('log var', 'variance')} ({summ})"
 
 
-def plot_model_explainer(cfg, base, n_top=3):
-    """What the detection model does: top features over time, weights, held-out probability."""
+def plot_model_explainer(cfg, _base=None, n_top=3, pre_pad=60.0, post_pad=40.0):
+    """What the detection model does, for every patient: top features over time (A),
+    held-out probability with alarm (B), and the model's weights (C)."""
     import pandas as pd
 
     from train_model import alarms, prepare_runs
 
     res_dir = cfg["data"]["results_dir"]
-    pred_path, imp_path = res_dir / f"predictions_{base}.csv", res_dir / "importance_detection.csv"
-    if not (pred_path.exists() and imp_path.exists()):
-        raise SystemExit("Run `py src/train_model.py` first (needs results/predictions_*.csv and importance_*.csv)")
-    pred = pd.read_csv(pred_path)
+    imp_path = res_dir / "importance_detection.csv"
+    if not imp_path.exists():
+        raise SystemExit("Run `py src/train_model.py` first (needs results/importance_detection.csv)")
     imp = pd.read_csv(imp_path, index_col="feature")["importance"]
-    all_runs = prepare_runs(cfg)
-    R = next(r for r in all_runs if r["name"] == base)
-    n_other = len(all_runs) - 1
-    subtitle = (f"{base}  ·  held-out = model trained only on the other {n_other} patient"
-                f"{'s' if n_other > 1 else ''}; weights fit on all {len(all_runs)}"
-                if n_other else f"{base}  ·  one seizure, blocked CV — a demo, not yet a test on new patients")
+    runs = prepare_runs(cfg)
+    for R in runs:
+        R["pred"] = pd.read_csv(res_dir / f"predictions_{R['name']}.csv")
     seg, thr, n_consec = cfg["segmentation"], cfg["model"]["threshold"], cfg["model"]["consecutive"]
-    centre = R["t"] + seg["win_sec"] / 2
-
-    fig = plt.figure(figsize=(15, 8), facecolor=SURFACE)
-    gs = fig.add_gridspec(2, 2, width_ratios=[2.2, 1], height_ratios=[1.25, 1], wspace=0.42, hspace=0.42)
-
-    # A: top features over time
-    ax = fig.add_subplot(gs[0, 0])
-    shade_zones(ax, R["onset"], R["offset"], seg["pre_sec"], seg["post_sec"])
+    n = len(runs)
+    short = lambda b: b.split("_")[0].replace("sub-", "")
     top = imp.reindex(imp.abs().sort_values(ascending=False).index)[:n_top]
     colors = [C_1, C_2, "#1baf7a"]
-    for (feat, w), color in zip(top.items(), colors):
-        j = R["feature_names"].index(feat)
-        ax.plot(centre, R["F"][:, j], color=color, lw=1.6, label=pretty_feature(feat))
-    ax.axhline(0, color=INK_2, lw=0.8)
-    lo, hi = ax.get_ylim()
-    ax.set_ylim(lo, hi + 0.15 * (hi - lo))   # headroom for zone labels
-    ax.set_xlim(0, centre[-1] + 1)
-    ax.set_ylabel("z-score vs first 60 s")
-    ax.set_title("A   What the model looks at: its top features over time", loc="left", fontweight="bold")
-    ax.legend(loc="upper right", frameon=False, fontsize=8.5)
-    ax.grid(axis="y", color=GRID, lw=0.6)
+    xmax = max(R["offset"] - R["onset"] for R in runs) + post_pad
 
-    # B: weights
-    axw = fig.add_subplot(gs[:, 1])
+    fig = plt.figure(figsize=(17, 2.5 * n + 2.4), facecolor=SURFACE)
+    gs = fig.add_gridspec(n, 4, width_ratios=[1.35, 1.35, 0.42, 1], wspace=0.28, hspace=0.5)
+
+    for i, R in enumerate(runs):
+        dur = R["offset"] - R["onset"]
+        t_rel = R["t"] + seg["win_sec"] / 2 - R["onset"]
+        for col in (0, 1):
+            ax = fig.add_subplot(gs[i, col])
+            ax.axvspan(-seg["pre_sec"], 0, color=ZONE_PREPOST, lw=0, zorder=0)
+            ax.axvspan(0, dur, color=ZONE_SEIZURE, lw=0, zorder=0)
+            ax.axvspan(dur, dur + seg["post_sec"], color=ZONE_PREPOST, lw=0, zorder=0)
+            ax.axvline(0, color=INK_2, lw=1, ls="--")
+            ax.set_xlim(-pre_pad, xmax)
+            ax.grid(axis="y", color=GRID, lw=0.6)
+            if col == 0:
+                for (feat, _), color in zip(top.items(), colors):
+                    ax.plot(t_rel, R["F"][:, R["feature_names"].index(feat)], color=color, lw=1.4,
+                            label=pretty_feature(feat))
+                ax.axhline(0, color=INK_2, lw=0.8)
+                ax.set_ylabel(f"{short(R['name'])}\nz vs first 60 s", color=INK)
+            else:
+                prob = R["pred"]["detection"].to_numpy()
+                ax.plot(R["pred"]["t"] + seg["win_sec"] / 2 - R["onset"], prob, color=C_1, lw=1.6)
+                ax.axhline(thr, color=INK_2, lw=1, ls=":")
+                ax.set_ylim(-0.02, 1.02)
+                ax.set_ylabel("P(seizure)")
+                al = alarms(R["pred"]["t"].to_numpy(), prob, thr, n_consec)
+                al = al[(al >= R["onset"] - seg["pre_sec"]) & (al <= R["offset"])]
+                if al.size:
+                    xa = al[0] - R["onset"]
+                    ax.plot([xa], [thr], marker="v", ms=9, color=INK, zorder=5)
+                    ax.annotate(f"alarm {xa:+.0f} s", (xa, thr), xytext=(6, 10),
+                                textcoords="offset points", fontsize=8.5, color=INK)
+                else:
+                    ax.text(0.02, 0.85, "no alarm (missed)", transform=ax.transAxes, ha="left",
+                            fontsize=8.5, color=INK)
+            if i == 0 and col == 1:   # zone labels on B only; A's top carries the legend
+                for x, name in [(-seg["pre_sec"] / 2, "pre"), (dur / 2, "seizure"), (dur + seg["post_sec"] / 2, "post")]:
+                    ax.text(x, 1.02, name, transform=ax.get_xaxis_transform(), ha="center",
+                            va="bottom", fontsize=8, color=INK_2)
+            if i == 0:
+                ax.set_title(["A   What it looks at: top features",
+                              "B   What it decides: held-out seizure probability"][col],
+                             loc="left", fontweight="bold", pad=18)
+                if col == 0:
+                    fig.legend(*ax.get_legend_handles_labels(), loc="upper left", ncol=n_top,
+                               frameon=False, fontsize=9, bbox_to_anchor=(0.12, 1 - 0.95 / fig.get_figheight()))
+            if i == n - 1:
+                ax.set_xlabel("Time from seizure onset (s)")
+
+    # C: weights (fit on all patients, for interpretation)
+    axw = fig.add_subplot(gs[:, 3])
     order = imp.sort_values()
     ypos = np.arange(len(order))
     axw.barh(ypos, order.values, height=0.7, color=[C_1 if v > 0 else C_2 for v in order.values])
-    axw.set_yticks(ypos, [pretty_feature(f) for f in order.index], fontsize=8.5)
+    axw.set_yticks(ypos, [pretty_feature(f) for f in order.index], fontsize=8)
     axw.axvline(0, color=INK_2, lw=0.8)
     axw.set_xlabel("weight (on standardised features)")
-    axw.set_title("B   How it weighs them", loc="left", fontweight="bold")
+    axw.set_title("C   How it weighs every feature", loc="left", fontweight="bold", pad=18)
     lim = np.abs(order.values).max() * 1.15
     axw.set_xlim(-lim, lim)
-    axw.text(lim * 0.97, -1.6, "→ seizure", ha="right", color=INK_2, fontsize=8.5)
-    axw.text(-lim * 0.97, -1.6, "not seizure ←", ha="left", color=INK_2, fontsize=8.5)
-    axw.set_ylim(-2.2, len(order) - 0.4)
+    axw.text(lim * 0.97, -1.8, "→ seizure", ha="right", color=INK_2, fontsize=8.5)
+    axw.text(-lim * 0.97, -1.8, "not seizure ←", ha="left", color=INK_2, fontsize=8.5)
+    axw.set_ylim(-2.5, len(order) - 0.4)
     axw.grid(axis="x", color=GRID, lw=0.6)
 
-    # C: held-out probability + alarm
-    axp = fig.add_subplot(gs[1, 0], sharex=ax)
-    shade_zones(axp, R["onset"], R["offset"], seg["pre_sec"], seg["post_sec"], label=False)
-    prob = pred["detection"].to_numpy()
-    axp.plot(pred["t"] + seg["win_sec"] / 2, prob, color=C_1, lw=1.6)
-    axp.axhline(thr, color=INK_2, lw=1, ls=":")
-    axp.text(1.0, thr, " threshold", transform=axp.get_yaxis_transform(), va="center", fontsize=8, color=INK_2)
-    al = alarms(pred["t"].to_numpy(), prob, thr, n_consec)
-    al = al[al >= R["onset"] - seg["pre_sec"]]
-    if al.size:
-        axp.axvline(al[0] + seg["win_sec"] / 2, color=INK, lw=1.2)
-        axp.annotate(f"alarm fires\n{al[0] - R['onset']:+.0f} s after onset",
-                     (al[0] + seg["win_sec"] / 2, 0.72), xytext=(8, 0), textcoords="offset points",
-                     fontsize=8.5, color=INK, va="center")
-    axp.set_ylim(-0.02, 1.02)
-    axp.set_ylabel("P(seizure)")
-    axp.set_xlabel("Recording time (s)")
-    axp.set_title("C   What it decides: seizure probability on held-out windows", loc="left",
-                  fontweight="bold", pad=20)
-    axp.text(0, 1.03, f"alarm = {n_consec} windows in a row above {thr:g}", transform=axp.transAxes,
-             fontsize=8.5, color=INK_2, va="bottom", ha="left")
-    axp.grid(axis="y", color=GRID, lw=0.6)
-
-    fig.suptitle("What the seizure detection model is doing", x=0.012, y=0.995, ha="left",
-                 fontsize=15, fontweight="bold", color=INK)
-    fig.text(0.012, 0.945, subtitle, fontsize=9.5, color=INK_2)
+    fig.suptitle(f"What the seizure detection model is doing  ·  {n} patients", x=0.012, y=0.995,
+                 ha="left", fontsize=15, fontweight="bold", color=INK)
+    sub = (f"B: each patient tested with a model trained only on the other {n - 1}. "
+           f"A and C: features and weights from a model fit on all {n} (for interpretation). "
+           f"Alarm = {n_consec} windows in a row above {thr:g}." if n > 1
+           else "One seizure, blocked CV: a demo, not a test on new patients.")
+    fig.text(0.012, 1 - 0.6 / fig.get_figheight(), sub, fontsize=9.5, color=INK_2)
     out = cfg["data"]["figures_dir"]
     out.mkdir(parents=True, exist_ok=True)
     path = out / "model_explainer.png"
+    fig.savefig(path, dpi=150, bbox_inches="tight", facecolor=SURFACE)
+    plt.close(fig)
+    return path
+
+
+def active_channel_fraction(raw, cfg, z_thresh=3.0):
+    """Per window: % of channels whose line length is > z_thresh SD above that channel's
+    own first `baseline_sec` seconds. Shows whether a seizure is focal or widespread."""
+    seg = cfg["segmentation"]
+    sf = raw.info["sfreq"]
+    data = raw.get_data()
+    win, step = int(seg["win_sec"] * sf), int(seg["step_sec"] * sf)
+    starts = np.arange(0, data.shape[1] - win + 1, step)
+    ll = np.log(np.array([np.abs(np.diff(data[:, s:s + win], axis=1)).mean(axis=1) for s in starts]) + 1e-30)
+    t = starts / sf
+    base = t + seg["win_sec"] <= seg["baseline_sec"]
+    z = (ll - ll[base].mean(axis=0)) / (ll[base].std(axis=0) + 1e-9)
+    return t, 100 * (z > z_thresh).mean(axis=1)
+
+
+def plot_cross_patient(cfg, _base=None, pre_pad=60.0, post_pad=40.0):
+    """Cross-patient summary: held-out detection probability and % active channels per
+    patient (aligned to onset), plus AUC and alarm latency per patient."""
+    import pandas as pd
+
+    from data_loader import find_runs, load_recording
+    from pre_process import clean
+    from train_model import alarms
+
+    res_dir, seg = cfg["data"]["results_dir"], cfg["segmentation"]
+    if not (res_dir / "results.csv").exists():
+        raise SystemExit("Run `py src/train_model.py` first")
+    res = pd.read_csv(res_dir / "results.csv")
+    bases = find_runs(cfg["data"]["raw_dir"], cfg["data"]["runs"])
+    short = {b: b.split("_")[0].replace("sub-", "") for b in bases}
+    thr, n_consec = cfg["model"]["threshold"], cfg["model"]["consecutive"]
+
+    rows = []
+    for b in bases:
+        print(f"  {short[b]}: computing active channels")
+        raw, chans, _, onset, offset = load_recording(b, cfg["data"]["raw_dir"],
+                                                      cfg["events"]["onset_marker"], cfg["events"]["offset_marker"])
+        clean(raw, chans, cfg["preprocess"])
+        t_act, frac = active_channel_fraction(raw, cfg)
+        pred = pd.read_csv(res_dir / f"predictions_{b}.csv")
+        al = alarms(pred["t"].to_numpy(), pred["detection"].to_numpy(), thr, n_consec)
+        al = al[(al >= onset - seg["pre_sec"]) & (al <= offset)]
+        rows.append(dict(base=b, onset=onset, offset=offset, n_ch=len(raw.ch_names),
+                         t_act=t_act, frac=frac, pred=pred, alarm=al[0] if al.size else None))
+
+    n = len(rows)
+    xmax = max(r["offset"] - r["onset"] for r in rows) + post_pad
+    fig = plt.figure(figsize=(16, 2.3 * n + 2.2), facecolor=SURFACE)
+    gs = fig.add_gridspec(n, 3, width_ratios=[1.35, 1.35, 1], wspace=0.28, hspace=0.55)
+
+    for i, r in enumerate(rows):
+        dur = r["offset"] - r["onset"]
+        for col in (0, 1):
+            ax = fig.add_subplot(gs[i, col])
+            ax.axvspan(-seg["pre_sec"], 0, color=ZONE_PREPOST, lw=0, zorder=0)
+            ax.axvspan(0, dur, color=ZONE_SEIZURE, lw=0, zorder=0)
+            ax.axvline(0, color=INK_2, lw=1, ls="--")
+            if col == 0:
+                ax.plot(r["pred"]["t"] + seg["win_sec"] / 2 - r["onset"], r["pred"]["detection"], color=C_1, lw=1.6)
+                ax.axhline(thr, color=INK_2, lw=1, ls=":")
+                ax.set_ylim(-0.02, 1.02)
+                ax.set_ylabel(f"{short[r['base']]}\nP(seizure)", color=INK)
+                if r["alarm"] is not None:
+                    xa = r["alarm"] - r["onset"]
+                    ax.plot([xa], [thr], marker="v", ms=9, color=INK, zorder=5)
+                    ax.annotate(f"alarm {xa:+.0f} s", (xa, thr), xytext=(6, 10),
+                                textcoords="offset points", fontsize=8.5, color=INK)
+                else:
+                    ax.text(0.99, 0.85, "no alarm", transform=ax.transAxes, ha="right", fontsize=8.5, color=INK)
+            else:
+                ax.plot(r["t_act"] + seg["win_sec"] / 2 - r["onset"], r["frac"], color=C_2, lw=1.6)
+                ax.set_ylim(0, 100)
+                ax.set_ylabel("% channels\nactive")
+                ax.text(0.99, 0.85, f"{r['n_ch']} channels", transform=ax.transAxes, ha="right",
+                        fontsize=8.5, color=INK_2)
+            ax.set_xlim(-pre_pad, xmax)
+            ax.grid(axis="y", color=GRID, lw=0.6)
+            if i == 0:
+                ax.text(-seg["pre_sec"] / 2, 1.02, "pre", transform=ax.get_xaxis_transform(),
+                        ha="center", va="bottom", fontsize=8, color=INK_2)
+                ax.text(dur / 2, 1.02, "seizure", transform=ax.get_xaxis_transform(),
+                        ha="center", va="bottom", fontsize=8, color=INK_2)
+                ax.set_title(["Model: seizure probability (held-out patient)",
+                              "Why: share of channels with unusual activity"][col],
+                             loc="left", fontweight="bold", pad=18)
+            if i == n - 1:
+                ax.set_xlabel("Time from seizure onset (s)")
+
+    # AUC per patient, both tasks (dot plot)
+    pts = [short[b] for b in bases]
+    y = np.arange(n)[::-1]
+    axa = fig.add_subplot(gs[: max(1, n // 2 + n % 2), 2])
+    for task, color, dy in [("detection", C_1, 0.12), ("early_warning", C_2, -0.12)]:
+        auc = [res.query("task == @task and run == @b")["auc"].iloc[0] for b in bases]
+        axa.scatter(auc, y + dy, s=60, color=color, edgecolor=SURFACE, lw=2, zorder=3,
+                    label=task.replace("_", " "))
+        for a, yy in zip(auc, y + dy):
+            axa.text(a + 0.015, yy, f"{a:.2f}", ha="left", va="center", fontsize=8, color=INK_2)
+    axa.axvline(0.5, color=INK_2, lw=1, ls=":")
+    axa.text(0.505, -0.75, "chance", fontsize=8, color=INK_2)
+    axa.set_yticks(y, pts)
+    axa.set_ylim(-0.9, n - 0.3)
+    axa.set_xlim(0.4, 1.08)
+    axa.set_xticks([0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
+    axa.set_xlabel("AUC (held-out)")
+    axa.set_title("How well it separates classes", loc="left", fontweight="bold", pad=18)
+    axa.legend(loc="lower left", frameon=False, fontsize=8.5, bbox_to_anchor=(0, 1.0), ncol=2,
+               borderaxespad=0.1, handletextpad=0.3)
+    axa.grid(axis="x", color=GRID, lw=0.6)
+
+    # Detection alarm latency
+    axl = fig.add_subplot(gs[max(1, n // 2 + n % 2):, 2]) if n > 1 else None
+    if axl is not None:
+        lat = [res.query("task == 'detection' and run == @b")["detect_latency_s"].iloc[0] for b in bases]
+        axl.barh(y, np.nan_to_num(lat), height=0.55, color=C_1)
+        for yy, v in zip(y, lat):
+            axl.text((0 if np.isnan(v) else v) + 1.5, yy, "missed" if np.isnan(v) else f"{v:.0f} s",
+                     va="center", fontsize=8.5, color=INK)
+        axl.set_yticks(y, pts)
+        axl.set_xlim(0, max(np.nan_to_num(lat).max() * 1.3, 10))
+        axl.set_xlabel("Seconds from onset to alarm")
+        axl.set_title("How fast it raises the alarm", loc="left", fontweight="bold", pad=10)
+        axl.grid(axis="x", color=GRID, lw=0.6)
+
+    fig.suptitle(f"Seizure detection across {n} patients", x=0.012, ha="left", y=0.995,
+                 fontsize=15, fontweight="bold", color=INK)
+    fig.text(0.012, 1 - 0.62 / fig.get_figheight(),
+             "Each patient tested with a model trained only on the others (leave-one-seizure-out). "
+             "Active = line length > 3 SD above that channel's first 60 s.",
+             fontsize=9.5, color=INK_2)
+    out = cfg["data"]["figures_dir"]
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "cross_patient.png"
     fig.savefig(path, dpi=150, bbox_inches="tight", facecolor=SURFACE)
     plt.close(fig)
     return path
@@ -343,7 +493,8 @@ if __name__ == "__main__":
     from config import load_config
     from data_loader import find_runs
 
-    kinds = {"filter": plot_filter_comparison, "pipeline": plot_pipeline, "model": plot_model_explainer}
+    kinds = {"filter": plot_filter_comparison, "pipeline": plot_pipeline, "model": plot_model_explainer,
+             "patients": plot_cross_patient}
     if len(sys.argv) < 2 or sys.argv[1] not in kinds:
         raise SystemExit(__doc__)
     cfg = load_config()

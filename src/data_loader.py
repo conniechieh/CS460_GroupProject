@@ -27,15 +27,18 @@ def find_runs(raw_dir, runs="all"):
     return bases
 
 
-def _marker_time(events, marker, pick):
-    """Time of a marker row: exact trial_type match first, else rows whose first word is the
-    marker (ignoring '?', which clinicians use for uncertain marks, e.g. '?onset ?TT1 then PST')."""
+def _marker_time(events, markers, pick):
+    """Time of a marker row. `markers` is a name or a list of synonyms (clinicians label the
+    same event differently, e.g. 'offset' / 'seizure off'). Exact trial_type matches first;
+    else rows whose first word is a marker name, ignoring '?' (uncertain marks such as
+    '?onset ?TT1 then PST'). `pick` is 'min' (earliest) or 'max' (latest)."""
+    names = [markers] if isinstance(markers, str) else list(markers)
+    names = [n.lower() for n in names]
     tt = events["trial_type"].astype(str).str.strip().str.lower()
-    m = marker.lower()
-    rows = events.loc[tt == m, "onset"]
+    rows = events.loc[tt.isin(names), "onset"]
     if rows.empty:
         first_word = tt.str.replace("?", "", regex=False).str.split().str[0]
-        rows = events.loc[first_word == m, "onset"]
+        rows = events.loc[first_word.isin(names), "onset"]
     return getattr(rows, pick)()
 
 
