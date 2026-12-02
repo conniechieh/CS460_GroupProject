@@ -27,11 +27,22 @@ def find_runs(raw_dir, runs="all"):
     return bases
 
 
+def _marker_time(events, marker, pick):
+    """Time of a marker row: exact trial_type match first, else rows whose first word is the
+    marker (ignoring '?', which clinicians use for uncertain marks, e.g. '?onset ?TT1 then PST')."""
+    tt = events["trial_type"].astype(str).str.strip().str.lower()
+    m = marker.lower()
+    rows = events.loc[tt == m, "onset"]
+    if rows.empty:
+        first_word = tt.str.replace("?", "", regex=False).str.split().str[0]
+        rows = events.loc[first_word == m, "onset"]
+    return getattr(rows, pick)()
+
+
 def seizure_times(events, onset_marker="onset", offset_marker="offset"):
     """Return (onset, offset) in seconds from an events table."""
-    tt = events["trial_type"].astype(str).str.strip().str.lower()
-    onset = events.loc[tt == onset_marker.lower(), "onset"].min()
-    offset = events.loc[tt == offset_marker.lower(), "onset"].max()
+    onset = _marker_time(events, onset_marker, "min")
+    offset = _marker_time(events, offset_marker, "max")
     if pd.isna(onset) or pd.isna(offset):
         raise ValueError(f"events.tsv has no '{onset_marker}' / '{offset_marker}' rows")
     return float(onset), float(offset)

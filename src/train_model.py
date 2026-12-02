@@ -91,16 +91,20 @@ def score(cfg, task, R, prob, pos, neg):
                auc=roc_auc_score(lab, prob[m]) if 0 < lab.sum() < len(lab) else np.nan)
 
     al = alarms(R["t"], prob, cfg["model"]["threshold"], cfg["model"]["consecutive"])
-    pre_start = R["onset"] - cfg["segmentation"]["pre_sec"]
+    seg = cfg["segmentation"]
+    pre_start, post_end = R["onset"] - seg["pre_sec"], R["offset"] + seg["post_sec"]
     if task == "detection":
-        hits = al[al >= pre_start]
-        row["detect_latency_s"] = round(hits[0] - R["onset"], 1) if hits.size and hits[0] <= R["offset"] else np.nan
-        false = al[al < pre_start]
+        hits = al[(al >= pre_start) & (al <= R["offset"])]
+        row["detect_latency_s"] = round(hits[0] - R["onset"], 1) if hits.size else np.nan
+        false = al[(al < pre_start) | (al > post_end)]          # non-seizure time before and after
+        nonseiz_sec = (pre_start - R["t"][0]) + max(R["t"][-1] + seg["win_sec"] - post_end, 0)
     else:
+        # early-warning model is only meaningful before onset (it never saw seizure windows)
         warn = al[(al >= pre_start) & (al < R["onset"])]
         row["warning_lead_s"] = round(R["onset"] - warn[0], 1) if warn.size else np.nan
         false = al[al < pre_start]
-    hours = max(pre_start - R["t"][0], 1) / 3600
+        nonseiz_sec = pre_start - R["t"][0]
+    hours = max(nonseiz_sec, 1) / 3600
     row["false_alarms"] = int(false.size)
     row["false_alarms_per_hour"] = round(false.size / hours, 1)
     return row
