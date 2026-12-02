@@ -260,7 +260,12 @@ def plot_model_explainer(cfg, base, n_top=3):
         raise SystemExit("Run `py src/train_model.py` first (needs results/predictions_*.csv and importance_*.csv)")
     pred = pd.read_csv(pred_path)
     imp = pd.read_csv(imp_path, index_col="feature")["importance"]
-    R = next(r for r in prepare_runs(cfg) if r["name"] == base)
+    all_runs = prepare_runs(cfg)
+    R = next(r for r in all_runs if r["name"] == base)
+    n_other = len(all_runs) - 1
+    subtitle = (f"{base}  ·  held-out = model trained only on the other {n_other} patient"
+                f"{'s' if n_other > 1 else ''}; weights fit on all {len(all_runs)}"
+                if n_other else f"{base}  ·  one seizure, blocked CV — a demo, not yet a test on new patients")
     seg, thr, n_consec = cfg["segmentation"], cfg["model"]["threshold"], cfg["model"]["consecutive"]
     centre = R["t"] + seg["win_sec"] / 2
 
@@ -325,8 +330,7 @@ def plot_model_explainer(cfg, base, n_top=3):
 
     fig.suptitle("What the seizure detection model is doing", x=0.012, y=0.995, ha="left",
                  fontsize=15, fontweight="bold", color=INK)
-    fig.text(0.012, 0.945, f"{base}  ·  one seizure, blocked CV — a demo, not yet a test on new patients",
-             fontsize=9.5, color=INK_2)
+    fig.text(0.012, 0.945, subtitle, fontsize=9.5, color=INK_2)
     out = cfg["data"]["figures_dir"]
     out.mkdir(parents=True, exist_ok=True)
     path = out / "model_explainer.png"
