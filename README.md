@@ -2,6 +2,8 @@
 
 Can a simple model tell, from 2-second windows of intracranial EEG (ECoG), **whether a seizure is happening** (detection) and **whether one is about to start** (early warning)?
 
+![Pipeline overview](figures/pipeline.png)
+
 ## Data
 [OpenNeuro ds003029](https://openneuro.org/datasets/ds003029) (Epilepsy iEEG multicenter), BIDS format. For each run, put these five files in `data/raw/` (git-ignored) **with their original names**. The `.vhdr` looks up the `.eeg` and `.vmrk` by name, so don't rename them.
 
@@ -20,6 +22,8 @@ Add more runs the same way. Every `*_ieeg.vhdr` in `data/raw/` is used.
 py -m pip install -r requirements.txt
 py src/train_model.py          # load -> clean -> window -> features -> train -> evaluate
 py src/visualize.py filter     # before/after band-pass figure
+py src/visualize.py pipeline   # pipeline overview graphic
+py src/visualize.py model      # what the model is doing (run train_model.py first)
 py src/data_loader.py          # scroll through the raw recording
 ```
 Outputs: `results/results.csv`, `results/predictions_<run>.csv`, `results/importance_<task>.csv`, `figures/*.png`.
@@ -43,4 +47,23 @@ All settings (filter band, window length, label zones, model) live in **`config.
 **Metrics:** AUC; detection latency (first alarm of 3 consecutive windows above 0.5, relative to onset); warning lead time; false alarms per hour before the pre-seizure zone.
 
 ## Current status
-One seizure (pt01 run 01), so evaluation is blocked CV within that recording, which is a demo, not a real test. Detection already separates seizure from non-seizure well. Early warning has only 8 pre-seizure windows and is not yet meaningful. **Next step: add more runs and patients** so leave-one-seizure-out applies.
+One seizure (pt01 run 01), so evaluation is blocked CV within that recording, which is a demo, not a real test.
+
+| Task | AUC | Notes |
+|---|---|---|
+| Detection | 0.996 | alarm 16 s after onset, 0 false alarms |
+| Early warning | 0.77 | only 8 pre-seizure windows; not yet meaningful |
+
+![What the model is doing](figures/model_explainer.png)
+
+**A.** The top features (alpha power, gamma power and line length on the most active channels) rise 20–55 standard deviations above baseline during the seizure. **B.** Almost every weight is positive, so the model has learned "more activity than usual = seizure", led by the busiest channels (p90). **C.** Held-out probability crosses the threshold 16 s after onset, because the seizure starts focal and builds.
+
+**Next step: add more runs and patients** so leave-one-seizure-out applies and we can test whether the model generalises.
+
+## Figures
+| File | Made by |
+|---|---|
+| `figures/pipeline.png` | `py src/visualize.py pipeline` |
+| `figures/model_explainer.png` | `py src/visualize.py model` |
+| `figures/predictions.png` | `py src/train_model.py` |
+| `figures/filter_before_after.png` | `py src/visualize.py filter` |
